@@ -41,7 +41,7 @@ pub fn launchedFromDesktop() bool {
         // the desktop file. Pid comparing catches the scenario where
         // another terminal was launched from a desktop file and then launches
         // Ghostty and Ghostty inherits the env.
-        .linux, .freebsd => ul: {
+        .linux, .freebsd, .openbsd => ul: {
             const gio_pid_str = global.environ().getPosix("GIO_LAUNCHED_DESKTOP_FILE_PID") orelse
                 break :ul false;
 
@@ -82,7 +82,7 @@ pub fn desktopEnvironment(environ_map: *const std.process.Environ.Map) DesktopEn
     return switch (comptime builtin.target.os.tag) {
         .macos => .macos,
         .windows => .windows,
-        .linux, .freebsd => de: {
+        .linux, .freebsd, .openbsd => de: {
             if (@inComptime()) @compileError("Checking for the desktop environment on Linux/BSD must be done at runtime.");
 
             // Use $XDG_SESSION_DESKTOP to determine what DE we are using on Linux
@@ -120,7 +120,7 @@ test "desktop environment" {
             defer environ_map.deinit();
             try testing.expectEqual(@tagName(tag), @tagName(desktopEnvironment(&environ_map)));
         },
-        .linux, .freebsd => {
+        .linux, .freebsd, .openbsd => {
             {
                 var environ_map: std.process.Environ.Map = .init(testing.allocator);
                 defer environ_map.deinit();

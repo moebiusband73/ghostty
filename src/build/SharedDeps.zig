@@ -209,6 +209,7 @@ pub fn add(
     // C imports needed to manage/create PTYs
     switch (target.result.os.tag) {
         .freebsd,
+        .openbsd,
         .linux,
         .macos,
         => {
@@ -217,6 +218,12 @@ pub fn add(
                 .target = target,
                 .optimize = optimize,
             });
+
+            // On OpenBSD, openpty(3) and friends live in libutil, which
+            // is not linked by default.
+            if (target.result.os.tag == .openbsd) {
+                step.root_module.linkSystemLibrary("util", .{});
+            }
         },
         else => {},
     }

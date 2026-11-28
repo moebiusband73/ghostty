@@ -171,12 +171,16 @@ const PosixPty = struct {
 
         // Enable UTF-8 mode. I think this is on by default on Linux but it
         // is NOT on by default on macOS so we ensure that it is always set.
-        var attrs: c.termios = undefined;
-        if (c.tcgetattr(master_fd, &attrs) != 0)
-            return error.OpenptyFailed;
-        attrs.c_iflag |= c.IUTF8;
-        if (c.tcsetattr(master_fd, c.TCSANOW, &attrs) != 0)
-            return error.OpenptyFailed;
+        // OpenBSD doesn't have IUTF8 at all; its tty line discipline is
+        // always UTF-8 aware so there is nothing to do.
+        if (@hasDecl(c, "IUTF8")) {
+            var attrs: c.termios = undefined;
+            if (c.tcgetattr(master_fd, &attrs) != 0)
+                return error.OpenptyFailed;
+            attrs.c_iflag |= c.IUTF8;
+            if (c.tcsetattr(master_fd, c.TCSANOW, &attrs) != 0)
+                return error.OpenptyFailed;
+        }
 
         return .{
             .master = master_fd,
@@ -312,6 +316,18 @@ const PosixPty = struct {
                     .linux => {
                         if (c.ptsname_r(self.master, &self.tty_name_buf, self.tty_name_buf.len) != 0) return null;
                         const tty_name: [:0]const u8 = std.mem.sliceTo(&self.tty_name_buf, 0);
+                        self.tty_name = tty_name;
+                        return tty_name;
+                    },
+                    .openbsd => {
+                        // OpenBSD has no ptsname_r, only ptsname. Copy the
+                        // result into our internal buffer immediately.
+                        const name = c.ptsname(self.master) orelse return null;
+                        const name_slice = std.mem.sliceTo(name, 0);
+                        if (name_slice.len >= self.tty_name_buf.len) return null;
+                        @memcpy(self.tty_name_buf[0..name_slice.len], name_slice);
+                        self.tty_name_buf[name_slice.len] = 0;
+                        const tty_name: [:0]const u8 = self.tty_name_buf[0..name_slice.len :0];
                         self.tty_name = tty_name;
                         return tty_name;
                     },
@@ -512,7 +528,7 @@ test {
     try testing.expectEqual(ws, try pty.getSize());
 
     switch (builtin.target.os.tag) {
-        .freebsd => try testing.expect(std.mem.startsWith(u8, pty.getProcessInfo(.tty_name).?, "/dev/")),
+        .freebsd, .openbsd => try testing.expect(std.mem.startsWith(u8, pty.getProcessInfo(.tty_name).?, "/dev/")),
         .linux => try testing.expect(std.mem.startsWith(u8, pty.getProcessInfo(.tty_name).?, "/dev/pts/")),
         .macos => try testing.expect(std.mem.startsWith(u8, pty.getProcessInfo(.tty_name).?, "/dev/")),
         else => try testing.expect(pty.getProcessInfo(.tty_name) == null),

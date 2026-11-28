@@ -54,7 +54,11 @@ pub fn build(b: *std.Build) !void {
         bool,
         "enable-libxml2-iconv",
         "Build libxml2 with iconv",
-    ) orelse (target.result.os.tag != .windows);
+    ) orelse (target.result.os.tag != .windows and
+        // OpenBSD does not ship iconv in the base system; it is only
+        // available as a third-party package under /usr/local, which is
+        // not part of the default compiler search paths.
+        target.result.os.tag != .openbsd);
     const freetype_enabled = b.option(bool, "enable-freetype", "Build freetype") orelse true;
 
     const module = b.addModule("fontconfig", .{
@@ -247,6 +251,15 @@ fn buildLib(b: *std.Build, options: anytype) !*std.Build.Step.Compile {
                 "-DFC_TEMPLATEDIR=\"/usr/local/etc/fonts/conf.avail\"",
                 "-DFONTCONFIG_PATH=\"/usr/local/etc/fonts\"",
                 "-DCONFIGDIR=\"/usr/local/etc/fonts/conf.d\"",
+            });
+        } else if (target.result.os.tag == .openbsd) {
+            // OpenBSD's fontconfig (from xenocara and ports) is configured
+            // under /etc/fonts, and X11 fonts live in /usr/X11R6.
+            try flags.appendSlice(b.allocator, &.{
+                "-DFC_TEMPLATEDIR=\"/etc/fonts/conf.avail\"",
+                "-DFONTCONFIG_PATH=\"/etc/fonts\"",
+                "-DCONFIGDIR=\"/etc/fonts/conf.d\"",
+                "-DFC_DEFAULT_FONTS=\"<dir>/usr/X11R6/lib/X11/fonts</dir><dir>/usr/local/share/fonts</dir>\"",
             });
         } else {
             try flags.appendSlice(b.allocator, &.{

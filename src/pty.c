@@ -5,6 +5,15 @@
   #include <stdlib.h> // ptsname_r
   #include <unistd.h> // tcgetpgrp
 
+#elif defined(__OpenBSD__)
+
+  #include <termios.h> // termios functions and constants
+  #include <sys/ioctl.h> // ioctl
+  #include <sys/ttycom.h> // TIOC* ioctl constants
+  #include <util.h> // openpty
+  #include <stdlib.h> // ptsname
+  #include <unistd.h> // tcgetpgrp, setsid
+
 #elif defined(__linux__)
 
   #define _GNU_SOURCE // ptsname_r

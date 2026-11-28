@@ -32,9 +32,9 @@
 //! After a successful decommit, the range is still mapped and still counted
 //! against the process's memory limits. This is why `recommit` never has to
 //! acquire anything and cannot fail. Most platforms get there by asking the
-//! kernel to drop the pages in place. FreeBSD has no such request, so it maps
-//! fresh memory over the same range instead. That reaches the same state by
-//! the time `decommit` returns.
+//! kernel to drop the pages in place. FreeBSD and OpenBSD have no such
+//! request, so they map fresh memory over the same range instead. That
+//! reaches the same state by the time `decommit` returns.
 const std = @import("std");
 const builtin = @import("builtin");
 const assert = @import("../quirks.zig").inlineAssert;
@@ -63,7 +63,8 @@ pub const DecommitMode = enum {
 /// if (!mem.canReclaim(.strict)) return; // Nothing to gain on this target.
 /// ```
 ///
-/// Release builds support 64-bit Linux, Darwin, Windows, and FreeBSD. Test
+/// Release builds support 64-bit Linux, Darwin, Windows, FreeBSD, and
+/// OpenBSD. Test
 /// builds always return true, because there `decommit` imitates a release by
 /// writing zeros. Zero mode works on every target even when this returns
 /// false, because `decommit` falls back to writing zeros itself.
@@ -103,10 +104,12 @@ pub inline fn canReclaim(comptime mode: DecommitMode) bool {
             // and kernel32 is linked by every Windows build.
             if (builtin.target.os.tag == .windows) break :supported true;
 
-            // FreeBSD maps fresh memory over the range (see decommitFreeBSD).
-            // The old pages are freed right away and the range reads as zeros
-            // afterward. mmap comes from libc, which every FreeBSD build links.
-            if (builtin.target.os.tag == .freebsd) break :supported true;
+            // FreeBSD and OpenBSD map fresh memory over the range (see
+            // decommitBSD). The old pages are freed right away and the range
+            // reads as zeros afterward. mmap comes from libc, which every BSD
+            // build links.
+            if (builtin.target.os.tag == .freebsd or
+                builtin.target.os.tag == .openbsd) break :supported true;
 
             // Other targets have no retained-mapping reclamation contract in
             // this module. Zero mode can still clear through its memset
@@ -235,10 +238,13 @@ pub fn decommit(
         return false;
     }
 
-    // FreeBSD's madvise cannot release pages right away, so map fresh memory
-    // over the range instead. See decommitFreeBSD for the details.
-    if (comptime builtin.target.os.tag == .freebsd) {
-        if (decommitFreeBSD(memory)) return true;
+    // FreeBSD's and OpenBSD's madvise cannot release pages right away, so
+    // map fresh memory over the range instead. See decommitBSD for the
+    // details.
+    if (comptime builtin.target.os.tag == .freebsd or
+        builtin.target.os.tag == .openbsd)
+    {
+        if (decommitBSD(memory)) return true;
         if (comptime mode == .strict) return false;
         // Zero mode falls through to the memset below.
     }
@@ -247,8 +253,8 @@ pub fn decommit(
     return false;
 }
 
-/// The FreeBSD implementation of `decommit`. It maps fresh memory over
-/// `memory` at the same address.
+/// The BSD implementation of `decommit`, used on FreeBSD and OpenBSD. It
+/// maps fresh memory over `memory` at the same address.
 ///
 /// Returns true when the old pages have been released and the range reads
 /// as zeros. Returns false when nothing changed and the original contents
@@ -257,7 +263,8 @@ pub fn decommit(
 /// FreeBSD's `madvise` cannot do this job. Both `MADV_DONTNEED` and
 /// `MADV_FREE` only mark pages as unused. The pages stay in memory, so the
 /// process's memory use does not go down, and the old bytes can still be
-/// read until the kernel needs that memory for something else.
+/// read until the kernel needs that memory for something else. OpenBSD's
+/// `MADV_FREE` has the same lazy semantics.
 ///
 /// Mapping new memory over the range with `MAP_FIXED` does work. The kernel
 /// removes the old mapping and adds the new one while holding the process's
@@ -266,7 +273,8 @@ pub fn decommit(
 /// their physical memory immediately. The new mapping starts with no
 /// physical memory at all. The kernel supplies a zero-filled page the first
 /// time each page is touched. The kernel code this relies on
-/// (`vm_map_fixed`) behaves the same from FreeBSD 13.0 through 15.1.
+/// (`vm_map_fixed`) behaves the same from FreeBSD 13.0 through 15.1, and
+/// likewise on OpenBSD.
 ///
 /// One failure needs extra care. The kernel can remove the old mapping and
 /// then fail to add the new one, which leaves nothing mapped at the address.
@@ -275,27 +283,21 @@ pub fn decommit(
 /// The new mapping has to reserve swap space before the old mapping's
 /// reservation is returned, so for a moment the process needs twice as much.
 /// When this happens, we map the range a second time.
-fn decommitFreeBSD(memory: []align(std.heap.page_size_min) u8) bool {
-    if (mapFixedFreeBSD(memory)) |err| {
+fn decommitBSD(memory: []align(std.heap.page_size_min) u8) bool {
+    if (mapFixedBSD(memory)) |err| {
         log.warn("mmap(MAP_FIXED) failed err={}", .{err});
     } else return true;
 
     // Find out whether the kernel removed the old mapping before it failed.
     // It removes the whole range or none of it, so checking the first page
-    // is enough. mincore fails with ENOMEM when the address is not mapped.
-    var vec: [1]u8 = undefined;
-    if (std.posix.mincore(memory.ptr, std.heap.page_size_min, &vec)) |_| {
-        return false;
-    } else |err| switch (err) {
-        error.OutOfMemory => {},
-        else => return false,
-    }
+    // is enough.
+    if (isMappedBSD(memory)) return false;
 
     // The old contents are already gone, so if this second mapping works,
     // the result is the same as a successful decommit. The old mapping's
     // swap reservation has been returned by now, so this attempt needs no
     // more swap than the process already had.
-    if (mapFixedFreeBSD(memory)) |err| {
+    if (mapFixedBSD(memory)) |err| {
         // Nothing is mapped at this address, but the caller still owns the
         // range and will use it again. Stop here with a clear message
         // instead of crashing later on an unexplained memory fault.
@@ -307,6 +309,45 @@ fn decommitFreeBSD(memory: []align(std.heap.page_size_min) u8) bool {
     return true;
 }
 
+/// Returns true if the first page of `memory` is currently mapped, false if
+/// it is not. Used by `decommitBSD` to find out whether a failed
+/// mmap(MAP_FIXED) removed the old mapping before failing.
+fn isMappedBSD(memory: []align(std.heap.page_size_min) u8) bool {
+    switch (builtin.target.os.tag) {
+        // mincore fails with ENOMEM when the address is not mapped.
+        .freebsd => {
+            var vec: [1]u8 = undefined;
+            if (std.posix.mincore(
+                memory.ptr,
+                std.heap.page_size_min,
+                &vec,
+            )) |_| {
+                return true;
+            } else |err| switch (err) {
+                error.OutOfMemory => return false,
+                else => return true,
+            }
+        },
+
+        // OpenBSD has no mincore. Its msync fails with ENOMEM when any page
+        // in the range is not mapped, so use that as the probe instead.
+        .openbsd => {
+            const MS_ASYNC = 0x01;
+            if (std.posix.msync(
+                memory[0..std.heap.page_size_min],
+                MS_ASYNC,
+            )) |_| {
+                return true;
+            } else |err| switch (err) {
+                error.UnmappedMemory => return false,
+                else => return true,
+            }
+        },
+
+        else => unreachable,
+    }
+}
+
 /// Map fresh, zero-filled, private memory over `memory` at the same address.
 /// Returns null on success or the error code on failure.
 ///
@@ -315,7 +356,7 @@ fn decommitFreeBSD(memory: []align(std.heap.page_size_min) u8) bool {
 /// reports `EINVAL`. `std.posix.mmap` treats `EINVAL` as impossible
 /// (`unreachable`), which would crash a safe build and is undefined
 /// behavior in a release build.
-fn mapFixedFreeBSD(memory: []align(std.heap.page_size_min) u8) ?std.c.E {
+fn mapFixedBSD(memory: []align(std.heap.page_size_min) u8) ?std.c.E {
     const rc = std.c.mmap(
         memory.ptr,
         memory.len,
@@ -401,11 +442,12 @@ test "strict decommit retains the mapping for recommit" {
     try testing.expect(std.mem.allEqual(u8, memory, 0xBB));
 }
 
-test "FreeBSD decommit releases pages and reads back zeros" {
-    if (comptime builtin.target.os.tag != .freebsd) return error.SkipZigTest;
+test "BSD decommit releases pages and reads back zeros" {
+    if (comptime builtin.target.os.tag != .freebsd and
+        builtin.target.os.tag != .openbsd) return error.SkipZigTest;
 
     // In test builds, decommit only writes zeros and never calls into the
-    // operating system. Call the FreeBSD implementation directly instead, on
+    // operating system. Call the BSD implementation directly instead, on
     // memory this test maps for itself and shares with nothing else.
     const testing = std.testing;
     const posix = std.posix;
@@ -421,11 +463,15 @@ test "FreeBSD decommit releases pages and reads back zeros" {
     defer posix.munmap(memory);
     @memset(memory, 0xAA);
 
-    try testing.expect(decommitFreeBSD(memory));
+    try testing.expect(decommitBSD(memory));
 
-    var vec: [pages]u8 = undefined;
-    try posix.mincore(memory.ptr, memory.len, &vec);
-    for (vec) |v| try testing.expectEqual(0, v & 1);
+    // mincore does not exist on OpenBSD, so the residency check only runs
+    // on FreeBSD. Both kernels are covered by the zero-content check below.
+    if (comptime builtin.target.os.tag == .freebsd) {
+        var vec: [pages]u8 = undefined;
+        try posix.mincore(memory.ptr, memory.len, &vec);
+        for (vec) |v| try testing.expectEqual(0, v & 1);
+    }
     try testing.expect(std.mem.allEqual(u8, memory, 0));
 }
 

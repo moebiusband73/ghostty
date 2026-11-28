@@ -80,7 +80,7 @@ fn buildSpirvCross(
         "-fno-sanitize-trap=undefined",
     });
 
-    if (target.result.os.tag == .freebsd or target.result.abi == .musl) {
+    if (target.result.os.tag == .freebsd or target.result.os.tag == .openbsd or target.result.abi == .musl) {
         try flags.append(b.allocator, "-fPIC");
     }
 

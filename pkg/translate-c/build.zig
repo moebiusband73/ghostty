@@ -149,6 +149,16 @@ pub fn init(b: *std.Build, options: Options) !Translator {
     for (options.include_paths) |path| translated.addIncludePath(path);
     for (options.system_include_paths) |path| translated.addSystemIncludePath(path);
     for (options.link_frameworks) |framework| translated.mod.linkFramework(framework, .{});
+
+    // OpenBSD ships ancient GCC-style intrinsics headers (mmintrin.h etc.)
+    // in /usr/include. System include paths are searched before the Clang
+    // resource headers bundled with Zig, so the GCC headers shadow them and
+    // fail to parse in translation. Prefer the bundled headers explicitly
+    // so that e.g. <x86intrin.h> resolves correctly.
+    if (options.target.result.os.tag == .openbsd) {
+        translated.addSystemIncludePath(std.Build.LazyPath.zig_lib.path(b, "include"));
+    }
+
     return translated;
 }
 
