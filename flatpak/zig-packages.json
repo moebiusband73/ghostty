@@ -90,10 +90,10 @@
     "sha256": "fecc95b46cf05e8e3fc8a414750e0ba5aad00d89e9fdf175e94ff041caf1a03a"
   },
   {
-    "type": "archive",
-    "url": "https://deps.files.ghostty.org/libxev-819ffa180ca20e31c7eded74e2e1aceb1eab557f.tar.gz",
-    "dest": "vendor/p/libxev-0.0.0-86vtc8QQFACz0sVc7U-VDiDIgH-XfBuEY5JpABLjHNpn",
-    "sha256": "42993af02089811fc26ea90deabbe8a60fb469059dd5947f1debf57c560c3f36"
+    "type": "git",
+    "url": "https://github.com/moebiusband73/libxev.git",
+    "commit": "ba1e6eba1fb79074900638eecfd5866f90d5bde5",
+    "dest": "vendor/p/libxev-0.0.0-86vtc08qFADHenQVTCuT_X4JYBuVqWHDliuLKdtJl3Ph"
   },
   {
     "type": "archive",
